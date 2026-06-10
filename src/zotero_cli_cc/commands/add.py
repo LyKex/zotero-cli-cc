@@ -7,27 +7,27 @@ from pathlib import Path
 import click
 
 from zotero_cli_cc.config import load_config
-from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, resolve_doi
+from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, ResolvedMetadata, resolve_metadata
 from zotero_cli_cc.core.writer import SYNC_REMINDER, ZoteroWriteError, ZoteroWriter
 from zotero_cli_cc.exit_codes import emit_error
 from zotero_cli_cc.formatter import emit_progress, envelope_ok, envelope_partial
 
 
-def _resolve_metadata(doi: str) -> tuple[dict | None, str | None]:
-    """Resolve DOI → Zotero fields via Crossref. Returns (fields, warning).
+def _resolve_metadata(identifier: str, *, kind: str | None = None) -> tuple[ResolvedMetadata | None, str | None]:
+    """Resolve metadata best-effort. Returns (resolved, warning).
 
-    On success: (fields_dict, None). On miss: (None, "no_match"). On error:
+    On success: (ResolvedMetadata, None). On miss: (None, "no_match"). On error:
     (None, "<error message>"). The caller is responsible for surfacing the
     warning; resolution never aborts the add, the item is still created (bare
     or partially populated) so retries don't lose work.
     """
     try:
-        fields = resolve_doi(doi)
+        resolved = resolve_metadata(identifier, kind=kind)
     except MetadataResolveError as e:
         return None, str(e)
-    if fields is None:
+    if resolved is None:
         return None, "no_match"
-    return fields, None
+    return resolved, None
 
 
 def _resolved_summary(fields: dict) -> dict:
@@ -86,10 +86,9 @@ def add_cmd(
 ) -> None:
     """Add items to the Zotero library via DOI, URL, batch file, or PDF. MUTATES LIBRARY.
 
-    For --doi inputs, metadata (title, authors, journal, year, ...) is
-    fetched from Crossref before posting so the created item is not a bare
-    shell. Pass --no-resolve to skip the lookup. Requires API credentials
-    (run 'zot config init' first).
+    Metadata is resolved before posting when possible: DOI via Crossref, arXiv
+    URL/DOI/PDF identifiers via arXiv as preprints. Pass --no-resolve to skip
+    the lookup. Requires API credentials (run 'zot config init' first).
 
     \b
     Examples:
@@ -175,14 +174,20 @@ def add_cmd(
             return
 
     extra_fields: dict | None = None
+    item_type: str | None = None
     resolved_summary: dict | None = None
     resolve_warning: str | None = None
     if doi and not no_resolve:
-        extra_fields, resolve_warning = _resolve_metadata(doi)
-        if extra_fields:
+        resolved, resolve_warning = _resolve_metadata(doi, kind="doi")
+        if resolved:
+            extra_fields = resolved.fields
+            item_type = resolved.item_type
+            if resolved.source == "arxiv":
+                doi = None
+                url = f"https://arxiv.org/abs/{resolved.identifier}"
             resolved_summary = _resolved_summary(extra_fields)
             if not json_out:
-                bits = [f"Resolved via Crossref: {resolved_summary.get('title', '(no title)')}"]
+                bits = [f"Resolved via {resolved.source}: {resolved_summary.get('title', '(no title)')}"]
                 meta = " · ".join(
                     v
                     for v in (
@@ -197,16 +202,22 @@ def add_cmd(
                 click.echo("\n".join(bits), err=True)
         elif not json_out:
             if resolve_warning == "no_match":
-                click.echo("Crossref has no record for this DOI — creating a bare item (no metadata).", err=True)
+                click.echo("No metadata record found — creating a bare item (no metadata).", err=True)
             else:
                 click.echo(
-                    f"Could not resolve metadata via Crossref ({resolve_warning}); creating bare item.",
+                    f"Could not resolve metadata ({resolve_warning}); creating bare item.",
                     err=True,
                 )
+    elif url and not no_resolve:
+        resolved, resolve_warning = _resolve_metadata(url, kind="url")
+        if resolved:
+            extra_fields = resolved.fields
+            item_type = resolved.item_type
+            resolved_summary = _resolved_summary(extra_fields)
 
     writer = ZoteroWriter(library_id=library_id, api_key=api_key, library_type=library_type)
     try:
-        key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields)
+        key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields, item_type=item_type)
     except ZoteroWriteError as e:
         emit_error(
             e.code,
@@ -244,32 +255,45 @@ def _add_from_pdf(
     library_type: str = "user",
     resolve: bool = True,
 ) -> None:
-    """Add item from PDF: extract DOI, create item, upload attachment."""
-    from zotero_cli_cc.core.pdf_extractor import extract_doi
+    """Add item from PDF: extract DOI/arXiv ID, create item, upload attachment."""
+    from zotero_cli_cc.core.pdf_extractor import extract_arxiv_id, extract_doi
 
     doi = doi_override
+    url: str | None = None
     if not doi:
         doi = extract_doi(pdf_path)
     if not doi:
+        arxiv_id = extract_arxiv_id(pdf_path)
+        if arxiv_id:
+            url = f"https://arxiv.org/abs/{arxiv_id}"
+    if not doi and not url:
         emit_error(
             "validation_error",
-            "No DOI found in PDF",
+            "No DOI or arXiv ID found in PDF",
             output_json=json_out,
-            hint="Use --doi to specify the DOI manually: zot add --pdf paper.pdf --doi '10.1234/...'",
+            hint="Use --doi to specify an identifier manually: zot add --pdf paper.pdf --doi '10.1234/...'",
             context="add",
         )
 
     extra_fields: dict | None = None
+    item_type: str | None = None
     resolved_summary: dict | None = None
     resolve_warning: str | None = None
-    if doi and resolve:
-        extra_fields, resolve_warning = _resolve_metadata(doi)
-        if extra_fields:
-            resolved_summary = _resolved_summary(extra_fields)
+    if resolve:
+        identifier = doi or url
+        if identifier:
+            resolved, resolve_warning = _resolve_metadata(identifier, kind="doi" if doi else "url")
+            if resolved:
+                extra_fields = resolved.fields
+                item_type = resolved.item_type
+                if resolved.source == "arxiv":
+                    doi = None
+                    url = f"https://arxiv.org/abs/{resolved.identifier}"
+                resolved_summary = _resolved_summary(extra_fields)
 
     writer = ZoteroWriter(library_id=library_id, api_key=api_key, library_type=library_type)
     try:
-        key = writer.add_item(doi=doi, extra_fields=extra_fields)
+        key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields, item_type=item_type)
     except ZoteroWriteError as e:
         emit_error(e.code, str(e), output_json=json_out, retryable=e.retryable, context="add")
 
@@ -281,7 +305,7 @@ def _add_from_pdf(
         attach_error = str(e)
 
     if json_out:
-        data: dict = {"key": key, "doi": doi, "sync_required": True}
+        data: dict = {"key": key, "doi": doi, "url": url, "sync_required": True}
         if resolved_summary is not None:
             data["resolved"] = resolved_summary
         elif resolve:
@@ -294,7 +318,8 @@ def _add_from_pdf(
             data["next"] = [f"zot attach {key} --file {pdf_path}"]
         click.echo(json.dumps(envelope_ok(data), indent=2, ensure_ascii=False))
     else:
-        click.echo(f"Item created: {key} (DOI: {doi})")
+        label = f"DOI: {doi}" if doi else f"URL: {url}"
+        click.echo(f"Item created: {key} ({label})")
         if resolved_summary:
             meta = " · ".join(
                 v
@@ -306,9 +331,9 @@ def _add_from_pdf(
                 click.echo(f"  {meta}", err=True)
         elif resolve and resolve_warning:
             if resolve_warning == "no_match":
-                click.echo("Crossref has no record for this DOI — item created without metadata.", err=True)
+                click.echo("No metadata record found — item created without metadata.", err=True)
             else:
-                click.echo(f"Crossref lookup failed ({resolve_warning}); item created without metadata.", err=True)
+                click.echo(f"Metadata lookup failed ({resolve_warning}); item created without metadata.", err=True)
         if att_key:
             click.echo(f"Attachment uploaded: {att_key}")
             click.echo(SYNC_REMINDER, err=True)
@@ -344,27 +369,34 @@ def _add_from_file(
     failed: list[dict] = []
     for i, entry in enumerate(lines, 1):
         emit_progress("progress", phase="batch_add", done=i - 1, total=len(lines))
-        is_doi = not entry.startswith("http")
+        is_url = entry.startswith("http")
         try:
-            if is_doi:
-                extra_fields: dict | None = None
-                resolved_summary: dict | None = None
-                resolve_warning: str | None = None
-                if resolve:
-                    extra_fields, resolve_warning = _resolve_metadata(entry)
-                    if extra_fields:
-                        resolved_summary = _resolved_summary(extra_fields)
-                key = writer.add_item(doi=entry, extra_fields=extra_fields)
-                row: dict = {"entry": entry, "key": key}
-                if resolved_summary is not None:
-                    row["resolved"] = resolved_summary
-                elif resolve:
-                    row["resolved"] = None
-                    row["resolve_warning"] = resolve_warning
-                succeeded.append(row)
+            extra_fields = None
+            item_type = None
+            resolved_summary = None
+            resolve_warning = None
+            doi = None if is_url else entry
+            url = entry if is_url else None
+            if resolve:
+                resolved, resolve_warning = _resolve_metadata(entry, kind="url" if is_url else "doi")
+                if resolved:
+                    extra_fields = resolved.fields
+                    item_type = resolved.item_type
+                    resolved_summary = _resolved_summary(extra_fields)
+                    if resolved.source == "arxiv":
+                        doi = None
+                        url = f"https://arxiv.org/abs/{resolved.identifier}"
+            if doi:
+                key = writer.add_item(doi=doi, extra_fields=extra_fields, item_type=item_type)
             else:
-                key = writer.add_item(url=entry)
-                succeeded.append({"entry": entry, "key": key})
+                key = writer.add_item(url=url, extra_fields=extra_fields, item_type=item_type)
+            row: dict = {"entry": entry, "key": key}
+            if resolved_summary is not None:
+                row["resolved"] = resolved_summary
+            elif resolve and resolve_warning != "no_match":
+                row["resolved"] = None
+                row["resolve_warning"] = resolve_warning
+            succeeded.append(row)
             if not json_out:
                 click.echo(f"  [{i}/{len(lines)}] Added: {key} ({entry})", err=True)
         except ZoteroWriteError as e:

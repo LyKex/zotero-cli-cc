@@ -705,7 +705,10 @@ class TestHandleAdd:
         assert result["item_key"] == "NEW1"
         assert result["resolved"]["title"] == "Resolved"
         writer.add_item.assert_called_once_with(
-            doi="10.1234/test", url=None, extra_fields={"title": "Resolved", "publicationTitle": "Journal"}
+            doi="10.1234/test",
+            url=None,
+            extra_fields={"title": "Resolved", "publicationTitle": "Journal"},
+            item_type="journalArticle",
         )
 
     @patch("zotero_cli_cc.mcp_server._get_writer")
@@ -718,7 +721,36 @@ class TestHandleAdd:
 
         result = _handle_add(None, "https://example.com/paper")
         assert result["item_key"] == "NEW2"
-        writer.add_item.assert_called_once_with(doi=None, url="https://example.com/paper", extra_fields=None)
+        writer.add_item.assert_called_once_with(
+            doi=None, url="https://example.com/paper", extra_fields=None, item_type=None
+        )
+
+    @patch("zotero_cli_cc.core.metadata_resolver.resolve_metadata")
+    @patch("zotero_cli_cc.mcp_server._get_writer")
+    def test_add_arxiv_url_as_preprint(self, mock_get_writer, mock_resolve):
+        from zotero_cli_cc.core.metadata_resolver import ResolvedMetadata
+        from zotero_cli_cc.mcp_server import _handle_add
+
+        mock_resolve.return_value = ResolvedMetadata(
+            item_type="preprint",
+            fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+            source="arxiv",
+            identifier="1706.03762",
+        )
+        writer = MagicMock()
+        writer.add_item.return_value = "ARX1"
+        mock_get_writer.return_value = writer
+
+        result = _handle_add(None, "https://arxiv.org/abs/1706.03762")
+
+        assert result["item_key"] == "ARX1"
+        assert result["resolved"]["title"] == "Attention Is All You Need"
+        writer.add_item.assert_called_once_with(
+            doi=None,
+            url="https://arxiv.org/abs/1706.03762",
+            extra_fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+            item_type="preprint",
+        )
 
     def test_raises_without_doi_or_url(self):
         from zotero_cli_cc.mcp_server import _handle_add

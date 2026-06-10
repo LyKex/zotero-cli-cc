@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from zotero_cli_cc.core.semantic_scholar import (
     PublicationStatus,
+    SemanticScholarClient,
     extract_arxiv_id,
     extract_preprint_info,
 )
@@ -122,3 +125,38 @@ class TestPublicationStatus:
         )
         assert s.is_published
         assert s.journal_name == "Nature Methods"
+
+
+class TestSemanticScholarTitleSearch:
+    def test_search_by_title_uses_fetch_and_returns_first_match(self) -> None:
+        client = SemanticScholarClient(api_key=None)
+        client._fetch = MagicMock(  # type: ignore[method-assign]
+            return_value={
+                "data": [
+                    {
+                        "title": "Attention Is All You Need",
+                        "externalIds": {"DOI": "10.5555/3295222.3295349"},
+                        "venue": "NeurIPS",
+                        "publicationDate": "2017-06-12",
+                        "authors": [{"name": "Ashish Vaswani"}, {"name": "Noam Shazeer"}],
+                        "abstract": "Transformer paper.",
+                        "url": "https://www.semanticscholar.org/paper/x",
+                    }
+                ]
+            }
+        )
+
+        result = client.search_by_title("Attention Is All You Need")
+
+        assert result is not None
+        assert result["title"] == "Attention Is All You Need"
+        called_url = client._fetch.call_args[0][0]  # type: ignore[attr-defined]
+        assert "/paper/search?" in called_url
+        assert "fields=" in called_url
+        client.close()
+
+    def test_search_by_title_returns_none_for_empty_results(self) -> None:
+        client = SemanticScholarClient(api_key=None)
+        client._fetch = MagicMock(return_value={"data": []})  # type: ignore[method-assign]
+        assert client.search_by_title("Missing Paper") is None
+        client.close()

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from zotero_cli_cc.core.pdf_extractor import extract_doi
+from zotero_cli_cc.core.metadata_resolver import ResolvedMetadata
+from zotero_cli_cc.core.pdf_extractor import extract_arxiv_id, extract_doi
 
 
 class TestExtractDoi:
@@ -33,20 +34,38 @@ class TestExtractDoi:
             assert result == "10.1234/first"
 
 
+class TestExtractArxivId:
+    def test_extract_arxiv_id_from_pdf_text(self, tmp_path):
+        with patch("zotero_cli_cc.core.pdf_extractor.extract_text_from_pdf") as mock_extract:
+            mock_extract.return_value = "Preprint available as arXiv:1706.03762v7."
+            result = extract_arxiv_id(tmp_path / "dummy.pdf")
+            assert result == "1706.03762"
+
+
 class TestAddPdfMCP:
     def test_handle_add_from_pdf_with_doi_override(self):
         from zotero_cli_cc.mcp_server import _handle_add_from_pdf
 
         with (
             patch("zotero_cli_cc.mcp_server._get_writer") as mock_get,
-            patch("zotero_cli_cc.core.metadata_resolver.resolve_doi", return_value={"title": "T"}),
+            patch(
+                "zotero_cli_cc.core.metadata_resolver.resolve_metadata",
+                return_value=ResolvedMetadata(
+                    item_type="journalArticle",
+                    fields={"title": "T"},
+                    source="crossref",
+                    identifier="10.1234/test",
+                ),
+            ),
         ):
             mock_writer = MagicMock()
             mock_get.return_value = mock_writer
             mock_writer.add_item.return_value = "NEW001"
             mock_writer.upload_attachment.return_value = "ATT001"
             result = _handle_add_from_pdf("/tmp/test.pdf", doi_override="10.1234/test")
-            mock_writer.add_item.assert_called_once_with(doi="10.1234/test", extra_fields={"title": "T"})
+            mock_writer.add_item.assert_called_once_with(
+                doi="10.1234/test", url=None, extra_fields={"title": "T"}, item_type="journalArticle"
+            )
             assert result["item_key"] == "NEW001"
             assert result["attachment_key"] == "ATT001"
             assert result["resolved"]["title"] == "T"
@@ -68,7 +87,7 @@ class TestAddPdfMCP:
         with (
             patch("zotero_cli_cc.mcp_server._get_writer") as mock_get,
             patch("zotero_cli_cc.core.pdf_extractor.extract_doi", return_value="10.1234/test"),
-            patch("zotero_cli_cc.core.metadata_resolver.resolve_doi", return_value=None),
+            patch("zotero_cli_cc.core.metadata_resolver.resolve_metadata", return_value=None),
         ):
             mock_writer = MagicMock()
             mock_get.return_value = mock_writer
@@ -78,3 +97,59 @@ class TestAddPdfMCP:
             assert result["item_key"] == "NEW001"
             assert "error" in result
             assert "Retry with" in result["error"]
+
+    def test_handle_add_from_pdf_with_extracted_arxiv_id(self):
+        from zotero_cli_cc.mcp_server import _handle_add_from_pdf
+
+        resolved = ResolvedMetadata(
+            item_type="preprint",
+            fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+            source="arxiv",
+            identifier="1706.03762",
+        )
+        with (
+            patch("zotero_cli_cc.mcp_server._get_writer") as mock_get,
+            patch("zotero_cli_cc.core.pdf_extractor.extract_doi", return_value=None),
+            patch("zotero_cli_cc.core.pdf_extractor.extract_arxiv_id", return_value="1706.03762"),
+            patch("zotero_cli_cc.core.metadata_resolver.resolve_metadata", return_value=resolved),
+        ):
+            mock_writer = MagicMock()
+            mock_get.return_value = mock_writer
+            mock_writer.add_item.return_value = "ARX001"
+            mock_writer.upload_attachment.return_value = "ATT001"
+            result = _handle_add_from_pdf("/tmp/test.pdf")
+            mock_writer.add_item.assert_called_once_with(
+                doi=None,
+                url="https://arxiv.org/abs/1706.03762",
+                extra_fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+                item_type="preprint",
+            )
+            assert result["item_key"] == "ARX001"
+            assert result["resolved"]["title"] == "Attention Is All You Need"
+
+    def test_handle_add_from_pdf_with_arxiv_doi_override_creates_preprint_url(self):
+        from zotero_cli_cc.mcp_server import _handle_add_from_pdf
+
+        resolved = ResolvedMetadata(
+            item_type="preprint",
+            fields={"title": "GPT-4 Technical Report", "archiveID": "arXiv:2303.08774"},
+            source="arxiv",
+            identifier="2303.08774",
+        )
+        with (
+            patch("zotero_cli_cc.mcp_server._get_writer") as mock_get,
+            patch("zotero_cli_cc.core.metadata_resolver.resolve_metadata", return_value=resolved),
+        ):
+            mock_writer = MagicMock()
+            mock_get.return_value = mock_writer
+            mock_writer.add_item.return_value = "ARX002"
+            mock_writer.upload_attachment.return_value = "ATT002"
+            result = _handle_add_from_pdf("/tmp/test.pdf", doi_override="10.48550/arXiv.2303.08774")
+            mock_writer.add_item.assert_called_once_with(
+                doi=None,
+                url="https://arxiv.org/abs/2303.08774",
+                extra_fields={"title": "GPT-4 Technical Report", "archiveID": "arXiv:2303.08774"},
+                item_type="preprint",
+            )
+            assert result["item_key"] == "ARX002"
+            assert result["url"] == "https://arxiv.org/abs/2303.08774"

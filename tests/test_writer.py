@@ -25,6 +25,28 @@ def test_add_note(mock_zotero_cls):
 
 
 @patch("zotero_cli_cc.core.writer.zotero.Zotero")
+def test_add_preprint_item_uses_preprint_template(mock_zotero_cls):
+    mock_zot = MagicMock()
+    mock_zotero_cls.return_value = mock_zot
+    mock_zot.item_template.return_value = {"itemType": "preprint", "title": "", "archiveID": ""}
+    mock_zot.create_items.return_value = {"successful": {"0": {"key": "P1"}}}
+
+    writer = ZoteroWriter(library_id="123", api_key="abc")
+    result = writer.add_item(
+        url="https://arxiv.org/abs/1706.03762",
+        item_type="preprint",
+        extra_fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+    )
+
+    assert result == "P1"
+    mock_zot.item_template.assert_called_once_with("preprint")
+    payload = mock_zot.create_items.call_args[0][0][0]
+    assert payload["title"] == "Attention Is All You Need"
+    assert payload["archiveID"] == "arXiv:1706.03762"
+    assert payload["url"] == "https://arxiv.org/abs/1706.03762"
+
+
+@patch("zotero_cli_cc.core.writer.zotero.Zotero")
 def test_add_tags(mock_zotero_cls):
     mock_zot = MagicMock()
     mock_zotero_cls.return_value = mock_zot

@@ -1086,3 +1086,14 @@ def extract_doi(pdf_path: Path) -> str | None:
     if match:
         return match.group(0).rstrip(".,;)]}>'\"")
     return None
+
+
+def extract_arxiv_id(pdf_path: Path) -> str | None:
+    """Extract an arXiv identifier from the first 2 pages of a PDF."""
+    try:
+        text = extract_text_from_pdf(pdf_path, pages=(1, 2))
+    except (PdfExtractionError, FileNotFoundError):
+        return None
+    from zotero_cli_cc.core.semantic_scholar import extract_arxiv_id as parse_arxiv_id
+
+    return parse_arxiv_id(extra=text, url=text, doi=text)

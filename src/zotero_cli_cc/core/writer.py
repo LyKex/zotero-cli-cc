@@ -105,11 +105,12 @@ class ZoteroWriter:
         url: str | None = None,
         *,
         extra_fields: dict[str, object] | None = None,
+        item_type: str | None = None,
     ) -> str:
         """Create a Zotero item from a DOI or URL.
 
         `extra_fields` is merged into the item template before posting, used
-        by callers that resolved DOI metadata via Crossref (see
+        by callers that resolved metadata via a provider (see
         `core/metadata_resolver.py`) — Zotero's Web API does not auto-resolve
         DOIs on its own, so without this the created item is a bare shell.
         """
@@ -117,13 +118,13 @@ class ZoteroWriter:
             raise ValueError("Either doi or url must be provided")
         try:
             if doi:
-                template = self._zot.item_template("journalArticle")
+                template = self._zot.item_template(item_type or "journalArticle")
                 template["DOI"] = doi
                 if extra_fields:
                     template.update(extra_fields)
                 resp = self._zot.create_items([template])
                 return self._check_response(resp)
-            template = self._zot.item_template("webpage")
+            template = self._zot.item_template(item_type or "webpage")
             template["url"] = url
             if extra_fields:
                 template.update(extra_fields)

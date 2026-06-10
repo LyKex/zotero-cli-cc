@@ -3,19 +3,25 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 
 from zotero_cli_cc.cli import main
+from zotero_cli_cc.core.metadata_resolver import ResolvedMetadata
 
 WRITE_ENV = {"ZOT_LIBRARY_ID": "123", "ZOT_API_KEY": "abc"}
 
 
-@patch("zotero_cli_cc.commands.add.resolve_doi")
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
 @patch("zotero_cli_cc.commands.add.ZoteroWriter")
 def test_add_by_doi(mock_writer_cls, mock_resolve):
-    mock_resolve.return_value = {
-        "title": "Resolved Title",
-        "creators": [{"creatorType": "author", "firstName": "A", "lastName": "B"}],
-        "publicationTitle": "Journal X",
-        "date": "2024",
-    }
+    mock_resolve.return_value = ResolvedMetadata(
+        item_type="journalArticle",
+        fields={
+            "title": "Resolved Title",
+            "creators": [{"creatorType": "author", "firstName": "A", "lastName": "B"}],
+            "publicationTitle": "Journal X",
+            "date": "2024",
+        },
+        source="crossref",
+        identifier="10.1234/test",
+    )
     mock_writer = MagicMock()
     mock_writer_cls.return_value = mock_writer
     mock_writer.add_item.return_value = "NEW001"
@@ -24,14 +30,15 @@ def test_add_by_doi(mock_writer_cls, mock_resolve):
     result = runner.invoke(main, ["add", "--doi", "10.1234/test"], env=WRITE_ENV)
     assert result.exit_code == 0
     assert "NEW001" in result.output
-    mock_resolve.assert_called_once_with("10.1234/test")
+    mock_resolve.assert_called_once_with("10.1234/test", kind="doi")
     # Resolved fields should be forwarded into the writer.
     kwargs = mock_writer.add_item.call_args.kwargs
     assert kwargs["doi"] == "10.1234/test"
     assert kwargs["extra_fields"]["title"] == "Resolved Title"
+    assert kwargs["item_type"] == "journalArticle"
 
 
-@patch("zotero_cli_cc.commands.add.resolve_doi")
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
 @patch("zotero_cli_cc.commands.add.ZoteroWriter")
 def test_add_by_doi_no_resolve_skips_lookup(mock_writer_cls, mock_resolve):
     mock_writer = MagicMock()
@@ -45,7 +52,7 @@ def test_add_by_doi_no_resolve_skips_lookup(mock_writer_cls, mock_resolve):
     assert mock_writer.add_item.call_args.kwargs["extra_fields"] is None
 
 
-@patch("zotero_cli_cc.commands.add.resolve_doi")
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
 @patch("zotero_cli_cc.commands.add.ZoteroWriter")
 def test_add_by_doi_resolver_404_falls_back(mock_writer_cls, mock_resolve):
     mock_resolve.return_value = None  # Crossref miss
@@ -62,7 +69,7 @@ def test_add_by_doi_resolver_404_falls_back(mock_writer_cls, mock_resolve):
     # the item was still created and the writer call did not receive metadata.
 
 
-@patch("zotero_cli_cc.commands.add.resolve_doi")
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
 @patch("zotero_cli_cc.commands.add.ZoteroWriter")
 def test_add_by_doi_resolver_network_error_falls_back(mock_writer_cls, mock_resolve):
     from zotero_cli_cc.core.metadata_resolver import MetadataResolveError
@@ -76,6 +83,58 @@ def test_add_by_doi_resolver_network_error_falls_back(mock_writer_cls, mock_reso
     result = runner.invoke(main, ["add", "--doi", "10.1234/x"], env=WRITE_ENV)
     assert result.exit_code == 0
     assert mock_writer.add_item.call_args.kwargs["extra_fields"] is None
+
+
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
+@patch("zotero_cli_cc.commands.add.ZoteroWriter")
+def test_add_arxiv_url_resolves_as_preprint(mock_writer_cls, mock_resolve):
+    mock_resolve.return_value = ResolvedMetadata(
+        item_type="preprint",
+        fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+        source="arxiv",
+        identifier="1706.03762",
+    )
+    mock_writer = MagicMock()
+    mock_writer_cls.return_value = mock_writer
+    mock_writer.add_item.return_value = "ARX001"
+
+    runner = CliRunner()
+    result = runner.invoke(main, ["add", "--url", "https://arxiv.org/abs/1706.03762"], env=WRITE_ENV)
+
+    assert result.exit_code == 0
+    mock_resolve.assert_called_once_with("https://arxiv.org/abs/1706.03762", kind="url")
+    mock_writer.add_item.assert_called_once_with(
+        doi=None,
+        url="https://arxiv.org/abs/1706.03762",
+        extra_fields={"title": "Attention Is All You Need", "archiveID": "arXiv:1706.03762"},
+        item_type="preprint",
+    )
+
+
+@patch("zotero_cli_cc.commands.add.resolve_metadata")
+@patch("zotero_cli_cc.commands.add.ZoteroWriter")
+def test_add_arxiv_doi_resolves_as_preprint_url(mock_writer_cls, mock_resolve):
+    mock_resolve.return_value = ResolvedMetadata(
+        item_type="preprint",
+        fields={"title": "GPT-4 Technical Report", "archiveID": "arXiv:2303.08774"},
+        source="arxiv",
+        identifier="2303.08774",
+    )
+    mock_writer = MagicMock()
+    mock_writer_cls.return_value = mock_writer
+    mock_writer.add_item.return_value = "ARX002"
+
+    runner = CliRunner()
+    result = runner.invoke(main, ["add", "--doi", "10.48550/arXiv.2303.08774"], env=WRITE_ENV)
+
+    assert result.exit_code == 0
+    mock_resolve.assert_called_once_with("10.48550/arXiv.2303.08774", kind="doi")
+    mock_writer.add_item.assert_called_once_with(
+        doi=None,
+        url="https://arxiv.org/abs/2303.08774",
+        extra_fields={"title": "GPT-4 Technical Report", "archiveID": "arXiv:2303.08774"},
+        item_type="preprint",
+    )
 
 
 @patch("zotero_cli_cc.commands.delete.ZoteroWriter")

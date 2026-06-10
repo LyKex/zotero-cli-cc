@@ -465,20 +465,27 @@ def _handle_tag_remove(keys: list[str], tags: list[str], library: str = "user") 
 def _handle_add(doi: str | None, url: str | None, library: str = "user") -> dict:
     if not doi and not url:
         raise ValueError("Either doi or url must be provided.")
-    from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, resolve_doi
+    from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, resolve_metadata
 
     extra_fields: dict | None = None
+    item_type: str | None = None
     resolve_warning: str | None = None
-    if doi:
+    if doi or url:
         try:
-            extra_fields = resolve_doi(doi)
-            if extra_fields is None:
+            resolved = resolve_metadata(doi or url or "", kind="doi" if doi else "url")
+            if resolved is None:
                 resolve_warning = "no_match"
+            else:
+                extra_fields = resolved.fields
+                item_type = resolved.item_type
+                if resolved.source == "arxiv" and not url:
+                    url = f"https://arxiv.org/abs/{resolved.identifier}"
+                    doi = None
         except MetadataResolveError as e:
             resolve_warning = str(e)
     try:
         writer = _get_writer(library)
-        item_key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields)
+        item_key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields, item_type=item_type)
         result: dict = {"item_key": item_key}
         if extra_fields:
             result["resolved"] = {k: v for k, v in extra_fields.items() if k in {"title", "publicationTitle", "date"}}
@@ -636,24 +643,36 @@ def _handle_attach(parent_key: str, file_path: str, library: str = "user", via_b
 
 
 def _handle_add_from_pdf(file_path: str, doi_override: str | None = None, library: str = "user") -> dict:
-    from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, resolve_doi
-    from zotero_cli_cc.core.pdf_extractor import extract_doi
+    from zotero_cli_cc.core.metadata_resolver import MetadataResolveError, resolve_metadata
+    from zotero_cli_cc.core.pdf_extractor import extract_arxiv_id, extract_doi
 
     doi = doi_override
+    url: str | None = None
     if not doi:
         doi = extract_doi(Path(file_path))
     if not doi:
-        return {"error": "No DOI found in PDF. Use doi_override to specify manually."}
+        arxiv_id = extract_arxiv_id(Path(file_path))
+        if arxiv_id:
+            url = f"https://arxiv.org/abs/{arxiv_id}"
+    if not doi and not url:
+        return {"error": "No DOI or arXiv ID found in PDF. Use doi_override to specify manually."}
 
     extra_fields: dict | None = None
+    item_type: str | None = None
     try:
-        extra_fields = resolve_doi(doi)
+        resolved = resolve_metadata(doi or url or "", kind="doi" if doi else "url")
+        if resolved:
+            extra_fields = resolved.fields
+            item_type = resolved.item_type
+            if resolved.source == "arxiv":
+                doi = None
+                url = f"https://arxiv.org/abs/{resolved.identifier}"
     except MetadataResolveError:
         extra_fields = None
 
     try:
         writer = _get_writer(library)
-        item_key = writer.add_item(doi=doi, extra_fields=extra_fields)
+        item_key = writer.add_item(doi=doi, url=url, extra_fields=extra_fields, item_type=item_type)
     except ZoteroWriteError as e:
         return {"error": str(e), "context": "add_from_pdf"}
 
@@ -663,11 +682,12 @@ def _handle_add_from_pdf(file_path: str, doi_override: str | None = None, librar
             "item_key": item_key,
             "attachment_key": att_key,
             "doi": doi,
+            "url": url,
         }
         if extra_fields:
             result["resolved"] = {k: v for k, v in extra_fields.items() if k in {"title", "publicationTitle", "date"}}
         else:
-            result["note"] = "Crossref had no metadata for this DOI; item created with DOI only."
+            result["note"] = "No metadata record found; item created with the extracted identifier only."
         return result
     except ZoteroWriteError as e:
         return {

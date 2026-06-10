@@ -9,9 +9,11 @@ import pytest
 
 from zotero_cli_cc.core.metadata_resolver import (
     MetadataResolveError,
+    ResolvedMetadata,
     _strip_jats,
     map_crossref_to_zotero,
     resolve_doi,
+    resolve_metadata,
 )
 
 
@@ -160,3 +162,84 @@ class TestResolveDoi:
         resolve_doi("10.1/x")
         ua = mock_get.call_args.kwargs["headers"]["User-Agent"]
         assert "mailto:test@example.com" in ua
+
+
+class TestResolveMetadata:
+    @patch("zotero_cli_cc.core.metadata_resolver.resolve_doi")
+    def test_regular_doi_routes_to_crossref(self, mock_resolve_doi: MagicMock) -> None:
+        mock_resolve_doi.return_value = {"title": "Crossref Paper"}
+        resolved = resolve_metadata("10.1234/example")
+        assert resolved == ResolvedMetadata(
+            item_type="journalArticle",
+            fields={"title": "Crossref Paper"},
+            source="crossref",
+            identifier="10.1234/example",
+        )
+
+    @patch("zotero_cli_cc.core.metadata_resolver.httpx.get")
+    def test_arxiv_url_routes_to_arxiv_api_as_preprint(self, mock_get: MagicMock) -> None:
+        mock_get.return_value = _mock_response(
+            200,
+            {},
+        )
+        mock_get.return_value.text = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"
+      xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/1706.03762v7</id>
+    <title>Attention Is All You Need</title>
+    <summary>We propose the Transformer.</summary>
+    <published>2017-06-12T17:57:34Z</published>
+    <updated>2023-08-02T00:00:00Z</updated>
+    <author><name>Ashish Vaswani</name></author>
+    <author><name>Noam Shazeer</name></author>
+    <arxiv:doi>10.5555/3295222.3295349</arxiv:doi>
+    <link href="http://arxiv.org/abs/1706.03762v7" rel="alternate" type="text/html"/>
+    <arxiv:journal_ref>NeurIPS 2017</arxiv:journal_ref>
+  </entry>
+</feed>"""
+
+        resolved = resolve_metadata("https://arxiv.org/abs/1706.03762")
+
+        assert resolved is not None
+        assert resolved.item_type == "preprint"
+        assert resolved.source == "arxiv"
+        assert resolved.identifier == "1706.03762"
+        assert resolved.fields["title"] == "Attention Is All You Need"
+        assert resolved.fields["abstractNote"] == "We propose the Transformer."
+        assert resolved.fields["date"] == "2017-06-12"
+        assert resolved.fields["DOI"] == "10.5555/3295222.3295349"
+        assert resolved.fields["url"] == "https://arxiv.org/abs/1706.03762"
+        assert resolved.fields["repository"] == "arXiv"
+        assert resolved.fields["archiveID"] == "arXiv:1706.03762"
+        assert resolved.fields["creators"] == [
+            {"creatorType": "author", "firstName": "Ashish", "lastName": "Vaswani"},
+            {"creatorType": "author", "firstName": "Noam", "lastName": "Shazeer"},
+        ]
+        called_url = mock_get.call_args[0][0]
+        assert called_url == "https://export.arxiv.org/api/query"
+        assert mock_get.call_args.kwargs["params"] == {"id_list": "1706.03762"}
+
+    @patch("zotero_cli_cc.core.metadata_resolver.httpx.get")
+    def test_arxiv_doi_routes_to_arxiv_api(self, mock_get: MagicMock) -> None:
+        mock_get.return_value = _mock_response(200)
+        mock_get.return_value.text = """<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2303.08774v1</id>
+    <title>GPT-4 Technical Report</title>
+    <summary>Report.</summary>
+    <published>2023-03-15T00:00:00Z</published>
+    <author><name>OpenAI</name></author>
+  </entry>
+</feed>"""
+        resolved = resolve_metadata("10.48550/arXiv.2303.08774")
+        assert resolved is not None
+        assert resolved.item_type == "preprint"
+        assert resolved.identifier == "2303.08774"
+        assert resolved.fields["archiveID"] == "arXiv:2303.08774"
+
+    @patch("zotero_cli_cc.core.metadata_resolver.httpx.get")
+    def test_arxiv_404_like_empty_feed_returns_none(self, mock_get: MagicMock) -> None:
+        mock_get.return_value = _mock_response(200)
+        mock_get.return_value.text = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+        assert resolve_metadata("arXiv:9999.99999") is None

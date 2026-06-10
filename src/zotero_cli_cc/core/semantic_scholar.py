@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from urllib.parse import urlencode
 
 import httpx
 
 API_BASE = "https://api.semanticscholar.org/graph/v1"
 FIELDS = "externalIds,journal,venue,publicationDate,title,publicationVenue"
+TITLE_SEARCH_FIELDS = "externalIds,journal,venue,publicationDate,title,publicationVenue,authors,abstract,url"
 
 # Rate limits
 RATE_DELAY_NO_KEY = 3.0  # seconds between requests without API key
@@ -183,3 +185,22 @@ class SemanticScholarClient:
             doi=formal_doi if formal_doi and not is_preprint_doi else None,
             publication_date=pub_date,
         )
+
+    def search_by_title(self, title: str) -> dict | None:
+        """Search Semantic Scholar by title and return the first paper result.
+
+        Uses the same client, API-key headers, rate limiting, retry behavior,
+        and failure-to-None convention as update-status publication checks.
+        """
+        title = title.strip()
+        if not title:
+            return None
+        query = urlencode({"query": title, "limit": "1", "fields": TITLE_SEARCH_FIELDS})
+        data = self._fetch(f"{API_BASE}/paper/search?{query}")
+        if data is None:
+            return None
+        results = data.get("data")
+        if not isinstance(results, list) or not results:
+            return None
+        first = results[0]
+        return first if isinstance(first, dict) else None
